@@ -119,7 +119,9 @@ impl Cx {
                 IDXGIAdapter3, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO,
             };
             let reported = unsafe {
-                d3d11_cx.factory.EnumAdapters(0).ok().map_or(0, |adapter| {
+                // The device's OWN adapter, not `EnumAdapters(0)`: the two differ once an
+                // application has moved the device (`Cx::request_d3d11_adapter`).
+                super::d3d11_adapter::adapter_of(&d3d11_cx.device).map_or(0, |adapter| {
                     let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
                     if adapter.cast::<IDXGIAdapter3>().is_ok_and(|adapter| {
                         adapter
@@ -2685,24 +2687,20 @@ impl D3d11Cx {
             // before a hybrid-GPU transition or a driver reinstall keeps handing back the
             // adapter that went away. Recovery always starts from a fresh factory.
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            let adapter = factory.EnumAdapters(0)?;
-            let mut device: Option<ID3D11Device> = None;
-            let mut context: Option<ID3D11DeviceContext> = None;
+            // The adapter an application asked for (`Cx::request_d3d11_adapter`), else the
+            // first one Windows lists for this process. See `d3d11_adapter.rs`.
+            let (mut adapter, preferred) = super::d3d11_adapter::pick_adapter(&factory)?;
+            let (device, context) = match Self::create_device_on(&adapter) {
+                Ok(created) => created,
+                Err(e) if preferred => {
+                    super::d3d11_adapter::preferred_adapter_failed(&e);
+                    adapter = factory.EnumAdapters(0)?;
+                    Self::create_device_on(&adapter)?
+                }
+                Err(e) => return Err(e),
+            };
+            super::d3d11_adapter::device_created_on(&adapter);
             let mut query: Option<ID3D11Query> = None;
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE(std::ptr::null_mut()),
-                D3D11_CREATE_DEVICE_FLAG(0x800 | 0x20), // VIDEO_SUPPORT | BGRA_SUPPORT
-                Some(&[D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-
-            let device = device.unwrap();
-            let context = context.unwrap();
 
             // NOTE: DXGI frame latency is now controlled per-swap-chain via
             // IDXGISwapChain2::SetMaximumFrameLatency(1) in D3d11Window::new,
@@ -2720,6 +2718,27 @@ impl D3d11Cx {
 
             Ok((factory, device, context, query.unwrap()))
         }
+    }
+
+    fn create_device_on(
+        adapter: &crate::windows::Win32::Graphics::Dxgi::IDXGIAdapter,
+    ) -> windows_core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE(std::ptr::null_mut()),
+                D3D11_CREATE_DEVICE_FLAG(0x800 | 0x20), // VIDEO_SUPPORT | BGRA_SUPPORT
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        Ok((device.unwrap(), context.unwrap()))
     }
 
     pub fn new() -> D3d11Cx {

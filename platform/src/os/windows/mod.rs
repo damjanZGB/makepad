@@ -24,12 +24,14 @@ pub mod winrt_midi;
 //pub mod com_sys;
 pub mod angle;
 pub mod d3d11;
+pub mod d3d11_adapter;
 pub mod d3d11_texture;
 pub mod windows;
 pub mod windows_game_input;
 pub mod windows_stdin;
 
 pub(crate) use crate::os::windows::d3d11::*;
+pub use crate::os::windows::d3d11_adapter::{D3d11AdapterInfo, D3d11AdapterRequest};
 pub(crate) use crate::os::windows::windows::*;
 pub(crate) use crate::os::windows::winrt_midi::{OsMidiInput, OsMidiOutput};
 

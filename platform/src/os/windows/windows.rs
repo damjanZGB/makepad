@@ -89,6 +89,11 @@ impl Cx {
         // queues re-entrant events, `handle_platform_ops` only borrows the Cx immutably, and
         // `present` runs with the passes and the window list already borrowed.
         self.inject_test_device_loss(d3d11_cx);
+        // An adapter switch (`Cx::request_d3d11_adapter`) is a forced rebuild through the same
+        // recovery a device loss takes.
+        if std::mem::take(&mut self.os.d3d11_adapter_switch) {
+            d3d11_cx.device_lost.set(true);
+        }
         if d3d11_cx.device_lost.get() {
             self.recover_lost_d3d11_device(d3d11_cx, d3d11_windows);
         }
@@ -724,11 +729,16 @@ impl Cx {
         if self.os.d3d11_force_recreate || !d3d11_cx.device_is_alive() {
             self.os.d3d11_force_recreate = false;
             self.os.d3d11_device = None;
+            self.os.d3d11_context = None;
             self.unpublish_d3d11_device_for_media();
             if !d3d11_cx.recreate_device() {
                 return;
             }
             self.os.d3d11_device = Some(d3d11_cx.device.clone());
+            // The copy into a shared texture (`copy_texture_to_shared`) runs on this context;
+            // left on the old device's, every copy after a rebuild would fail and the consumer
+            // would hold a texture that never receives a frame.
+            self.os.d3d11_context = Some(d3d11_cx.context.clone());
             self.publish_d3d11_device_for_media();
         }
 
@@ -1459,6 +1469,10 @@ pub struct CxOs {
     pub(crate) d3d11_recovery_attempts: u32,
     /// Next scheduled fault injection; see `MAKEPAD_D3D11_TEST_DEVICE_LOSS`.
     pub(crate) d3d11_test_loss_next: Option<Instant>,
-    /// Recreate the device even though it reports itself alive. Set only by fault injection.
+    /// Recreate the device even though it reports itself alive. Set by fault injection and by
+    /// an adapter switch.
     pub(crate) d3d11_force_recreate: bool,
+    /// `Cx::request_d3d11_adapter` asked for a rebuild on another adapter; the event loop turns
+    /// it into a device-loss recovery on its next turn.
+    pub(crate) d3d11_adapter_switch: bool,
 }
