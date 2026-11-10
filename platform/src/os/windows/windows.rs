@@ -726,14 +726,21 @@ impl Cx {
             .collect();
         Self::send_studio_screenshot_response(pending, 0, 0, Vec::new());
 
-        if self.os.d3d11_force_recreate || !d3d11_cx.device_is_alive() {
-            self.os.d3d11_force_recreate = false;
+        // `d3d11_device` is None between a failed rebuild and the next attempt: a forced rebuild
+        // (adapter switch, fault injection) runs on a device that is still ALIVE, so without
+        // this term a transient `recreate_device` failure would skip every retry and leave the
+        // stored device and context empty for good. The force flag is cleared only on success.
+        if self.os.d3d11_force_recreate
+            || self.os.d3d11_device.is_none()
+            || !d3d11_cx.device_is_alive()
+        {
             self.os.d3d11_device = None;
             self.os.d3d11_context = None;
             self.unpublish_d3d11_device_for_media();
             if !d3d11_cx.recreate_device() {
                 return;
             }
+            self.os.d3d11_force_recreate = false;
             self.os.d3d11_device = Some(d3d11_cx.device.clone());
             // The copy into a shared texture (`copy_texture_to_shared`) runs on this context;
             // left on the old device's, every copy after a rebuild would fail and the consumer
