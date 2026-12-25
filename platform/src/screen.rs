@@ -185,6 +185,29 @@ pub fn fit_window_rect_to_screens(screens: &[ScreenGeom], window: Rect) -> Rect 
 /// [`fit_window_rect_to_screens`] does.
 #[allow(dead_code)] // not every window driver clamps yet
 pub fn clamp_point_to_screens(screens: &[ScreenGeom], point: Vec2d) -> Vec2d {
+    // A point ON a display stays on that display. The zero-size fit below cannot tell: a 0x0
+    // rectangle is never `is_usable`, so it always falls to the nearest-centre tie-break,
+    // which can name a NEIGHBOURING display. Measured: (0, 0), the top-left corner of a
+    // 1920x1200 primary, with a 1920x1080 display to its left at (-1920, 48) -- whose centre
+    // is 12 px nearer -- was pinned to (-200, 48), and the window then spanned both displays.
+    if point.x.is_finite() && point.y.is_finite() {
+        let on = screens
+            .iter()
+            .map(|s| s.work_area)
+            .filter(|a| is_usable(*a))
+            .find(|a| {
+                point.x >= a.pos.x
+                    && point.x < a.pos.x + a.size.x
+                    && point.y >= a.pos.y
+                    && point.y < a.pos.y + a.size.y
+            });
+        if let Some(a) = on {
+            // Still leave room for a minimum-size window from there, as the fit would.
+            let max_x = (a.pos.x + a.size.x - MIN_WINDOW_SIZE.x).max(a.pos.x);
+            let max_y = (a.pos.y + a.size.y - MIN_WINDOW_SIZE.y).max(a.pos.y);
+            return dvec2(point.x.clamp(a.pos.x, max_x), point.y.clamp(a.pos.y, max_y));
+        }
+    }
     fit_window_rect_to_screens(
         screens,
         Rect {
@@ -276,6 +299,28 @@ mod tests {
             pos: dvec2(x, y),
             size: dvec2(w, h),
         }
+    }
+
+    /// A point on a display stays there even when a neighbouring display's centre is nearer:
+    /// the primary's top-left corner with a display to its left whose top is 48 px lower.
+    #[test]
+    fn a_point_on_a_display_stays_on_that_display() {
+        let screens = [
+            screen(0.0, 0.0, 1920.0, 1200.0, true),
+            screen(-1920.0, 48.0, 1920.0, 1080.0, false),
+        ];
+        assert_eq!(clamp_point_to_screens(&screens, dvec2(0.0, 0.0)), dvec2(0.0, 0.0));
+        assert_eq!(clamp_point_to_screens(&screens, dvec2(-1920.0, 48.0)), dvec2(-1920.0, 48.0));
+        // Near a display's far edge it is pulled in just enough for a minimum-size window.
+        assert_eq!(
+            clamp_point_to_screens(&screens, dvec2(1900.0, 1190.0)),
+            dvec2(1920.0 - MIN_WINDOW_SIZE.x, 1200.0 - MIN_WINDOW_SIZE.y)
+        );
+        // Off every display, the rescue still applies.
+        assert_eq!(
+            clamp_point_to_screens(&screens, dvec2(-32000.0, -32000.0)),
+            fit_window_rect_to_screens(&screens, rect(-32000.0, -32000.0, 0.0, 0.0)).pos
+        );
     }
 
     #[test]
